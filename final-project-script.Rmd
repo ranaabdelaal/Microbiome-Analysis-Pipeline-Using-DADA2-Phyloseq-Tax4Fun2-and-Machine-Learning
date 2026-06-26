@@ -1,0 +1,943 @@
+---
+title: "DADA2-MetaGenomics-Project"
+output: html_notebook
+---
+
+This is an [R Markdown](http://rmarkdown.rstudio.com) Notebook. When you execute code within the notebook, the results appear beneath the code. 
+
+Try executing this chunk by clicking the *Run* button within the chunk or by placing your cursor inside it and pressing *Ctrl+Shift+Enter*. 
+
+```{r}
+library(dada2); packageVersion("dada2")
+```
+
+```{r}
+getwd()
+```
+
+
+```{r}
+path <- "D:/Rana-Abdelaal-Sequences/NU/2nd-semester/MetaGenomics/project/final/data/data" 
+list.files(path)
+```
+
+```{r}
+# Read the names of the fastqfiles
+# Forward and reverse fastq filenames have format: SAMPLENAME_1.fastq and SAMPLENAME_2.fastq
+fnFs <- sort(list.files(path, pattern="_1.fastq", full.names = TRUE))
+fnRs <- sort(list.files(path, pattern="_2.fastq", full.names = TRUE))
+# Extract sample names, assuming filenames have format: SAMPLENAME_X.fastq
+sample.names <- sapply(strsplit(basename(fnFs), "_"), `[`, 1)
+```
+
+```{r}
+# Inspect forward reads quality profile
+# I will plot sample 1 & 2 only
+plotQualityProfile(fnFs[1:2])  # For the forward reads I am going to truncate at position 140
+```
+
+```{r}
+# Inspect the reverse reads quality profile
+# Plot the first 2 samples to clearly visualize where I need to truncate
+plotQualityProfile(fnRs[1:2])  # I will truncate the samples at position 140
+```
+
+```{r}
+# Filter and trim
+# Assign the filenames for the filtered fastq.gz files.
+# Place filtered files in filtered/ subdirectory
+filtFs <- file.path(path, "filtered", paste0(sample.names, "_F_filt.fastq.gz"))
+filtRs <- file.path(path, "filtered", paste0(sample.names, "_R_filt.fastq.gz"))
+names(filtFs) <- sample.names
+names(filtRs) <- sample.names
+```
+
+```{r}
+out <- filterAndTrim(fnFs, filtFs, fnRs, filtRs, truncLen=c(140,140),
+              maxN=0, maxEE=c(2,2), truncQ=2, rm.phix=TRUE,
+              compress=TRUE, multithread=TRUE) # On Windows set multithread=FALSE (only needed for filterAndTrim)
+head(out)
+```
+
+```{r}
+# Learn the Error Rates on the forward reads
+errF <- learnErrors(filtFs, multithread=TRUE)
+```
+
+```{r}
+# Learn the Error Rates on the reverse reads
+errR <- learnErrors(filtRs, multithread=TRUE)
+```
+
+```{r}
+# Plot error rates to inspect them
+plotErrors(errF, nominalQ=TRUE) # The estimated error rate (black line), are a good fit to the observed error rate (points), and the error rates decreases as quality increase as expected, we proceed with confidence.
+```
+
+```{r}
+# Sample Inference
+dadaFs <- dada(filtFs, err=errF, multithread=TRUE)
+
+```
+
+```{r}
+dadaRs <- dada(filtRs, err=errR, multithread=TRUE)
+```
+
+```{r}
+# Inspecting the returned dada-class object for the first sample
+dadaFs[[1]]
+```
+
+```{r}
+# Merge paired reads
+mergers <- mergePairs(dadaFs, filtFs, dadaRs, filtRs, verbose=TRUE)
+# Inspect the merger data.frame from the first sample
+head(mergers[[1]])
+```
+
+```{r}
+# Construct sequence table (ASV) table
+seqtab <- makeSequenceTable(mergers)
+dim(seqtab)   # We have 1607 ASVs in 40 samples
+```
+
+```{r}
+# Inspect distribution of sequence lengths
+table(nchar(getSequences(seqtab)))  # The lengths of our merged sequences all fall within the expected range.
+```
+
+```{r}
+# Remove chimeras
+seqtab.nochim <- removeBimeraDenovo(seqtab, method="consensus", multithread=TRUE, verbose=TRUE)
+dim(seqtab.nochim)  # After removing chimera, we are left with 1000 ASVs in 40 samples
+```
+
+```{r}
+# Quality check of our chimera removal
+sum(seqtab.nochim)/sum(seqtab)   # 0.98, so chimeric reads account for only about 2% of the merged sequence reads.
+```
+
+```{r}
+# We look at the number of reads that made it through each step in the pipeline
+getN <- function(x) sum(getUniques(x))
+track <- cbind(out, sapply(dadaFs, getN), sapply(dadaRs, getN), sapply(mergers, getN), rowSums(seqtab.nochim))
+# If processing a single sample, remove the sapply calls: e.g. replace sapply(dadaFs, getN) with getN(dadaFs)
+colnames(track) <- c("input", "filtered", "denoisedF", "denoisedR", "merged", "nonchim")
+rownames(track) <- sample.names
+head(track)
+```
+
+```{r}
+# Assign taxonomy
+taxa <- read.csv(
+  "D:/Rana-Abdelaal-Sequences/NU/2nd-semester/MetaGenomics/project/final/data/taxonomy_table.csv",
+  row.names = 1,
+  check.names = FALSE
+)
+# taxa <- assignTaxonomy(seqtab.nochim, "D:/Rana-Abdelaal-Sequences/NU/2nd-semester/MetaGenomics/project/final/data/gg2_2024_09_toSpecies_trainset.fa.gz", multithread=TRUE)
+```
+
+```{r}
+# Inspect the taxonomic assignments
+# taxa.print <- taxa # Removing sequence rownames for display only
+# rownames(taxa.print) <- NULL
+# head(taxa.print)
+```
+
+```{r}
+# Make the phyloseq object
+# Import into phyloseq
+library(phyloseq); packageVersion("phyloseq")
+```
+
+```{r}
+# Read metadata
+metadata <- read.csv(
+  "D:/Rana-Abdelaal-Sequences/NU/2nd-semester/MetaGenomics/project/final/data/Metadata_melanoma.csv",
+  row.names = 1
+)
+
+# Construct a phyloseq object directly from the dada2 outputs
+# ps <- phyloseq(
+#  otu_table(seqtab.nochim, taxa_are_rows = FALSE),
+#  sample_data(metadata),
+#  tax_table(taxa)
+#)
+ps <- readRDS("D:/Rana-Abdelaal-Sequences/NU/2nd-semester/MetaGenomics/project/final/data/phyloseq_ASV.rds")
+```
+
+```{r}
+# Adjusting phyloseq object names
+dna <- Biostrings::DNAStringSet(taxa_names(ps))
+names(dna) <- taxa_names(ps)
+ps <- merge_phyloseq(ps, dna)
+taxa_names(ps) <- paste0("ASV", seq(ntaxa(ps)))
+ps              # We are now ready to use phyloseq!
+```
+
+```{r}
+# Install packages needed for the downstream analysis
+library(devtools)
+library(ggplot2)
+library(MicEco)
+library(Biostrings); packageVersion("Biostrings")
+library(RCM)
+library(ape)
+library(dplyr)
+library(ggplot2)
+library(gplots)
+library(lme4)
+library(phangorn)
+library(plotly)
+library(tidyr)
+library(vegan)
+library(VennDiagram)
+library(BiocManager)
+# BiocManager::install("pairwiseAdonis", force = TRUE)
+library(pairwiseAdonis)
+# install_github("pmartinezarbizu/pairwiseAdonis/pairwiseAdonis")
+# BiocManager::install("microbiome")
+library(microbiome)
+
+# if (!requireNamespace("BiocManager", quietly = TRUE))
+#  install.packages("BiocManager")
+# BiocManager::install("ANCOMBC")
+
+#remotes::install_version(
+#  "CVXR",
+#  version = "1.0-15",
+#  repos = "https://cloud.r-project.org",
+#  upgrade = "never"   
+# )
+#install.packages("remotes")
+
+# remotes::install_version(
+#  "CVXR",
+#  version = "1.0-12",
+#  repos = "https://cran.r-project.org"
+# )
+
+# install.packages("renv")
+# renv::init()
+# renv::install("CVXR@1.0-15")
+# renv::install("bioc::ANCOMBC")
+# renv::snapshot()
+
+
+library(ANCOMBC)
+library(tidyverse)
+library(DT)
+library(gt)
+
+```
+
+```{r}
+# Normalization
+# Choose the correct sample.size for: rarefy_even_depth() I have to Compute minimum reads per sample
+sample_depths <- sample_sums(ps)
+
+summary(sample_depths)
+min(sample_depths)  # The 59 reads sample is probably an extreme outlier.
+# Q1 = 1576 so 25% of samples are below this so I will choose a rarefaction depth of 1500
+phy_r <- rarefy_even_depth(ps,
+                           sample.size = 1500,
+                           rngseed = 42)
+```
+
+```{r}
+# Check how many samples I kept
+table(sample_sums(ps) >= 1500)   # So I kept 40 samples 0
+```
+
+```{r}
+################################
+#### Alpha Diversity ###########
+################################
+# Using a metric (index) that takes only richness into account
+# I will use Chao
+chao <- estimate_richness(phy_r, measures = "Chao1")
+head(chao)
+```
+
+```{r}
+# Plotting Chao as box plot
+
+# Add sample names as a column
+chao$Sample <- rownames(chao)
+
+# Extract metadata
+meta <- as.data.frame(sample_data(phy_r))
+meta$Sample <- rownames(meta)
+
+# Merge richness with metadata using Sample
+df <- left_join(chao, meta, by = "Sample")
+
+# Plot
+ggplot(df, aes(x = Response, y = Chao1, fill = Response)) +
+  geom_boxplot(alpha = 0.85, width = 0.6) +
+  geom_jitter(width = 0.15, size = 2, alpha = 0.6) +
+  theme_classic() +
+  scale_fill_manual(values = c(
+    "Responder" = "#2c7bb6",
+    "NonResponder" = "#fdae61"
+  )) +
+  labs(
+    title = "Alpha Diversity (Chao1) across response groups",
+    x = "",
+    y = "Chao1 richness"
+  )
+```
+
+
+```{r}
+# Using a metric that that takes both richness and evenness
+# I will use Shannon
+shannon <- estimate_richness(phy_r, measures = "Shannon")
+head(shannon)
+
+```
+
+```{r}
+# Plotting Shannon as box plot
+
+# Add sample names as a column
+shannon$Sample <- rownames(shannon)
+
+# Extract metadata
+meta <- as.data.frame(sample_data(phy_r))
+meta$Sample <- rownames(meta)
+
+# Merge richness with metadata
+df_shannon <- left_join(shannon, meta, by = "Sample")
+
+# Plot
+ggplot(df_shannon, aes(x = Response, y = Shannon, fill = Response)) +
+  geom_boxplot(alpha = 0.85, width = 0.6) +
+  geom_jitter(width = 0.15, size = 2, alpha = 0.6) +
+  theme_classic() +
+  scale_fill_manual(values = c(
+    "Responder" = "#2c7bb6",
+    "NonResponder" = "#fdae61"
+  )) +
+  labs(
+    title = "Shannon Diversity across response groups",
+    x = "",
+    y = "Shannon index"
+  )
+```
+
+```{r}
+################################
+#### Beta Diversity ###########
+################################
+# Jaccard index: only the presence/absence
+jac <- phyloseq::distance(phy_r, method = "jaccard", binary = TRUE)
+as.matrix(jac)[1:5, 1:5]
+
+```
+
+```{r}
+# Visualize Jaccard
+
+# PCoA ordination
+ord_jac <- ordinate(phy_r, method = "PCoA", distance = jac)
+
+# Build plotting dataframe
+df_jac <- plot_ordination(phy_r, ord_jac, justDF = TRUE)
+
+
+# Plot Jaccard PCoA
+ggplot(df_jac, aes(x = Axis.1, y = Axis.2, color = Response)) +
+  geom_point(size = 3, alpha = 0.8) +
+  theme_classic() +
+  scale_color_manual(values = c(
+    "Responder" = "#2c7bb6",
+    "NonResponder" = "#fdae61"
+  )) +
+  labs(
+    title = "Jaccard Beta Diversity (PCoA)",
+    x = "PCoA1",
+    y = "PCoA2",
+    color = "Response"
+  )                   # No difference between the two groups based on Jaccard
+```
+
+```{r}
+# Bray-Curtis: Presence/absence + abundance
+bc <- phyloseq::distance(phy_r, method = "bray")
+as.matrix(bc)[1:5, 1:5]
+```
+
+```{r}
+# Visualize Bray-Curtis
+
+# PCoA ordination
+ord_bc <- ordinate(phy_r, method = "PCoA", distance = bc)
+
+# Build plotting dataframe
+df_bc <- plot_ordination(phy_r, ord_bc, justDF = TRUE)
+
+# Plot Bray-Curtis PCoA
+ggplot(df_bc, aes(x = Axis.1, y = Axis.2, color = Response)) +
+  geom_point(size = 3, alpha = 0.8) +
+  theme_classic() +
+  scale_color_manual(values = c(
+    "Responder" = "#2c7bb6",
+    "NonResponder" = "#fdae61"
+  )) +
+  labs(
+    title = "Bray-Curtis Beta Diversity (PCoA)",
+    x = "PCoA1",
+    y = "PCoA2",
+    color = "Response"
+  )                  # No difference between the two groups based on Bray-Curtis
+```
+
+```{r}
+################### PERMANOVA based on Jaccard #######################
+
+# Metadata
+meta <- data.frame(sample_data(phy_r))
+
+# Align metadata to the distance matrix order
+meta <- meta[labels(jac), ]
+
+# PERMANOVA test
+adonis2(jac ~ Response, data = meta, permutations = 999)
+```
+
+```{r}
+################### PERMANOVA based on Bray-Curtis #######################
+
+# Metadata
+meta <- data.frame(sample_data(phy_r))
+
+# Align metadata to the distance matrix order
+meta <- meta[match(labels(bc), rownames(meta)), ]
+
+# PERMANOVA test
+adonis2(bc ~ Response, data = meta, permutations = 999)
+```
+
+```{r}
+############## ANCOMBC ######################
+
+sd <- data.frame(sample_data(phy_r))
+
+sample_data(phy_r) <- sd
+
+res <- ancombc2(
+  data = phy_r,
+  fix_formula = "Response",
+  p_adj_method = "BH",
+  prv_cut = 0.1,
+  lib_cut = 0,
+  group = "Response",
+  struc_zero = TRUE
+)
+```
+
+```{r}
+# Extract results
+res$res
+out <- res$res
+```
+
+```{r}
+sig_taxa <- subset(out, diff_ResponseResponder)
+
+sig_taxa
+```
+
+
+```{r}
+# Extract ANCOM-BC2 results
+out <- res$res
+
+# Keep significant taxa
+plot_df <- out[out$diff_ResponseResponder, ]
+
+# Extract taxonomy
+tax <- as.data.frame(tax_table(phy_r))
+tax$taxon <- rownames(tax)
+
+# Merge
+plot_df <- merge(plot_df, tax, by = "taxon")
+
+# Create the deepest available taxonomic label
+plot_df$Label <- apply(
+  plot_df[, c("Genus", "Family", "Order", "Class", "Phylum", "Kingdom")],
+  1,
+  function(x) {
+    x <- x[!is.na(x) & x != "" & x != "NA"]
+    if (length(x) == 0) {
+      return("Unclassified")
+    } else {
+      return(x[1])   # first column is Genus, then Family, etc.
+    }
+  }
+)
+
+# Order labels
+plot_df$Label <- factor(
+  plot_df$Label,
+  levels = plot_df$Label[order(plot_df$lfc_ResponseResponder)]
+)
+
+# Plot
+ggplot(plot_df,
+       aes(x = Label,
+           y = lfc_ResponseResponder,
+           fill = lfc_ResponseResponder > 0)) +
+  geom_col(width = 0.7) +
+  coord_flip() +
+  theme_classic() +
+  scale_fill_manual(
+    values = c(
+      "TRUE" = "#2c7bb6",
+      "FALSE" = "#fdae61"
+    ),
+    labels = c(
+      "FALSE" = "Higher in NonResponder",
+      "TRUE" = "Higher in Responder"
+    ),
+    name = "Enriched in"
+  ) +
+  labs(
+    title = "Differentially Abundant Taxa",
+    x = "",
+    y = "Log Fold Change"
+  )
+```
+
+
+
+
+```{r}
+################ Functional prediction #################
+################ Tax4fun ##############################
+
+# Install packages
+devtools :: install_github ('EESI/themetagenomics', force = TRUE)
+library(devtools)
+library('themetagenomics')
+```
+
+```{r}
+destination <- "D:/Rana-Abdelaal-Sequences/NU/2nd-semester/MetaGenomics/project/final/data"
+```
+
+```{r}
+# Assuming your phyloseg object is named 'physeg'
+# Extract the otu table
+otu <- otu_table(ps)
+# Convert it into a matrix
+otu_mat <- as(otu, "matrix")
+# Transpose it
+transposed_otu <- t(otu_mat)
+
+```
+
+```{r}
+# 1. restore OTU table
+otu_mat <- seqtab.nochim
+
+# 2. get shared ASVs
+common <- intersect(colnames(otu_mat), rownames(taxa))
+
+# 3. subset both safely
+otu_mat <- otu_mat[, common, drop = FALSE]
+taxa <- taxa[common, , drop = FALSE]
+
+# 4. remove NA genus
+keep <- !is.na(taxa[, "Genus"])
+otu_mat <- otu_mat[, keep, drop = FALSE]
+taxa <- taxa[keep, , drop = FALSE]
+
+# 5. final check
+all(colnames(otu_mat) == rownames(taxa))
+```
+
+
+```{r}
+# Use the t4f Function
+result <- t4f(
+  otu_table = otu_mat,
+  rows_are_taxa = FALSE,
+  tax_table = taxa,
+  reference_path = destination,
+  type = "uproc",
+  short = TRUE,
+  cn_normalize = TRUE,
+  sample_normalize = FALSE,
+  drop = TRUE
+)
+```
+
+```{r}
+# Extract functional table
+fxn_table_225_final <- result$fxn_table
+# Save output
+write.table(
+  fxn_table_225_final,
+  file = "fxn_table_225_final.tsv",
+  sep = "\t",
+  quote = FALSE,
+  row.names = TRUE
+)
+```
+
+```{r}
+# Adjust the file format for Stamp
+# Transpose
+fxn_stamp <- as.data.frame(t(fxn_table_225_final))
+
+# Put KO IDs into the first column
+fxn_stamp <- cbind(Function = rownames(fxn_stamp), fxn_stamp)
+
+# Export
+write.table(
+  fxn_stamp,
+  file = "fxn_table_225_final_STAMP.tsv",
+  sep = "\t",
+  quote = FALSE,
+  row.names = FALSE
+)
+```
+
+```{r}
+# Transpose the functional table
+fxn_stamp <- as.data.frame(t(fxn_table_225_final))
+
+# Put KO IDs into the first column
+fxn_stamp <- cbind(Function = rownames(fxn_stamp), fxn_stamp)
+rownames(fxn_stamp) <- NULL
+
+# Rename selected KO IDs in the Function column
+fxn_stamp$Function[fxn_stamp$Function == "K11070"] <- "ABC transporters (K11070)"
+fxn_stamp$Function[fxn_stamp$Function == "K01493"] <- "Nucleotide metabolism (K01493)"
+fxn_stamp$Function[fxn_stamp$Function == "K11069"] <- "ABC transporters (K11069)"
+fxn_stamp$Function[fxn_stamp$Function == "K11731"] <- "Pinene, camphor and geraniol degradation (K11731)"
+fxn_stamp$Function[fxn_stamp$Function == "K11072"] <- "ABC transporters (K11072)"
+
+# Export
+write.table(
+  fxn_stamp,
+  file = "fxn_table_225_final_renamed_STAMP.tsv",
+  sep = "\t",
+  quote = FALSE,
+  row.names = FALSE
+)
+```
+
+
+```{r}
+############### Correlation #############
+# Correlate the abundance of each differentially abundant ASV with the abundance of each differentially abundant predicted function across the same samples.
+# Keep only shared samples
+shared_samples <- intersect(rownames(otu_mat), rownames(fxn_table_225_final))
+
+otu <- otu_mat[shared_samples, , drop = FALSE]
+fxn <- fxn_table_225_final[shared_samples, , drop = FALSE]
+```
+
+```{r}
+# ASV -> sequence lookup table
+library(phyloseq)
+
+# ASV -> DNA sequence mapping
+asv_map <- data.frame(
+  ASV = taxa_names(ps),
+  Sequence = as.character(refseq(ps)),
+  stringsAsFactors = FALSE
+)
+
+# Keep only significant ASVs
+sig_asvs <- merge(
+  plot_df,
+  asv_map,
+  by.x = "taxon",
+  by.y = "ASV"
+)
+
+# Keep only sequences that exist in the Tax4Fun OTU table
+sig_asvs <- sig_asvs[sig_asvs$Sequence %in% colnames(otu_mat), ]
+
+# Extract abundance of significant ASVs
+otu_sig <- otu_mat[, sig_asvs$Sequence, drop = FALSE]
+```
+
+```{r}
+# Extract only the significant functions
+sig_kos <- c(
+  "K11070",
+  "K01493",
+  "K11069",
+  "K11731",
+  "K11072"
+)
+fxn_sig <- fxn[, sig_kos, drop = FALSE]
+```
+
+```{r}
+# Compute Spearman correlations
+cor_mat <- cor(
+  otu_sig,
+  fxn_sig,
+  method = "spearman"
+)
+```
+
+```{r}
+# Calculate p-values
+library(Hmisc)
+
+res <- rcorr(
+  as.matrix(cbind(otu_sig, fxn_sig)),
+  type = "spearman"
+)
+
+n_asv <- ncol(otu_sig)
+
+cor_mat <- res$r[1:n_asv,
+                 (n_asv + 1):ncol(res$r)]
+
+p_mat <- res$P[1:n_asv,
+               (n_asv + 1):ncol(res$P)]
+```
+
+```{r}
+# Adjust for multiple testing
+padj_mat <- matrix(
+  p.adjust(as.vector(p_mat), method = "BH"),
+  nrow = nrow(p_mat),
+  dimnames = dimnames(p_mat)
+)
+```
+
+```{r}
+# Keep only significant correlations
+sig_cor <- which(
+  abs(cor_mat) >= 0.6 &
+  padj_mat < 0.05,
+  arr.ind = TRUE
+)
+
+cor_results <- data.frame(
+  ASV = rownames(cor_mat)[sig_cor[, 1]],
+  Function = colnames(cor_mat)[sig_cor[, 2]],
+  Spearman_r = cor_mat[sig_cor],
+  FDR = padj_mat[sig_cor]
+)
+
+cor_results
+```
+
+```{r}
+# To visualize
+# Since you have one ASV and one function, the best visualization is a scatter plot showing the relationship between their abundances across all samples.
+library(ggplot2)
+
+# Significant ASV and KO
+asv <- cor_results$ASV[1]
+ko <- cor_results$Function[1]
+
+#-----------------------------
+# Get ASV taxonomy
+#-----------------------------
+tax_df <- as.data.frame(taxa)
+
+tax_name <- if (!is.na(tax_df[asv, "Genus"]) && tax_df[asv, "Genus"] != "") {
+  tax_df[asv, "Genus"]
+} else if (!is.na(tax_df[asv, "Family"]) && tax_df[asv, "Family"] != "") {
+  tax_df[asv, "Family"]
+} else if (!is.na(tax_df[asv, "Order"]) && tax_df[asv, "Order"] != "") {
+  tax_df[asv, "Order"]
+} else {
+  "Unclassified ASV"
+}
+
+#-----------------------------
+# Get KEGG pathway name
+#-----------------------------
+ko_label <- fxn_stamp$Function[
+  grepl(paste0("\\(", ko, "\\)$"), fxn_stamp$Function)
+]
+
+if(length(ko_label) == 0)
+  ko_label <- ko
+
+#-----------------------------
+# Create plotting data
+#-----------------------------
+plot_df <- data.frame(
+  ASV = log10(otu_sig[, asv] + 1),
+  Function = log10(fxn_sig[, ko] + 1)
+)
+
+#-----------------------------
+# Plot
+#-----------------------------
+ggplot(plot_df, aes(x = ASV, y = Function)) +
+  geom_point(size = 3, colour = "#2C7BB6", alpha = 0.8) +
+  geom_smooth(method = "lm", colour = "red", se = TRUE, linewidth = 1) +
+  labs(
+    title = paste0(tax_name, " vs ", ko_label),
+    subtitle = paste0(
+      "Spearman \u03C1 = ",
+      round(cor_results$Spearman_r[1], 3),
+      "   |   FDR = ",
+      signif(cor_results$FDR[1], 3)
+    ),
+    x = paste0(tax_name, " abundance (log10 + 1)"),
+    y = paste0(ko_label, " abundance (log10 + 1)")
+  ) +
+  theme_classic(base_size = 9) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    plot.subtitle = element_text(size = 11)
+  )
+```
+
+```{r}
+ggsave(
+  filename = "ASV_K11731_correlation.tiff",
+  width = 7,
+  height = 6,
+  units = "in",
+  dpi = 300,
+  compression = "lzw"
+)
+```
+
+
+
+```{r}
+############### Clustering ##############
+# We docided to make an unsupervised clustered heatmap using the Bray–Curtis distances for both rows and columns.
+
+library(pheatmap)
+
+# Sample annotation
+annotation <- data.frame(
+  Response = sample_data(phy_r)$Response
+)
+rownames(annotation) <- sample_names(phy_r)
+
+pheatmap(
+  bc_mat,
+  cluster_rows = hc,
+  cluster_cols = hc,
+  annotation_row = annotation,
+  annotation_col = annotation,
+  show_rownames = FALSE,
+  show_colnames = FALSE,
+  border_color = NA,
+  main = "Bray-Curtis Distance Between Samples"
+)
+```
+
+
+```{r}
+####### Machine learning classification based on the ASVs differentially abundant ######
+# We decided to train a random forest machine learning classifier to predict your sample groups using only the ASVs as features 
+
+############################################################
+#### Random Forest classification using significant ASVs ####
+############################################################
+```
+
+```{r}
+############################################################
+#### Random Forest classification using significant ASVs ####
+############################################################
+
+# install.packages("randomForest")
+library(randomForest)
+library(caret)
+
+# Extract OTU table from the phyloseq object
+otu <- as.data.frame(otu_table(ps))
+
+if (taxa_are_rows(ps)) {
+  otu <- t(otu)
+}
+
+otu <- as.data.frame(otu)
+
+# Keep only the differentially abundant ASVs
+ml_data <- otu[, sig_asvs$taxon, drop = FALSE]
+
+# Add the response variable
+meta <- as.data.frame(sample_data(ps))
+ml_data$Response <- factor(meta$Response)
+
+# Check class sizes
+table(ml_data$Response)
+
+# Set seed for reproducibility
+set.seed(123)
+
+# 10-fold cross-validation repeated 5 times
+ctrl <- trainControl(
+  method = "repeatedcv",
+  number = 10,
+  repeats = 5,
+  classProbs = TRUE,
+  savePredictions = "final"
+)
+
+# Train Random Forest
+rf_model <- train(
+  Response ~ .,
+  data = ml_data,
+  method = "rf",
+  trControl = ctrl,
+  importance = TRUE,
+  ntree = 1000
+)
+
+# View model performance
+print(rf_model)
+
+# Cross-validation results
+rf_model$results
+
+# Predict on all samples
+pred <- predict(rf_model)
+
+# Confusion matrix
+confusionMatrix(pred, ml_data$Response)
+```
+
+```{r}
+# Cross-validation accuracy (68.8%) tells us how well the model is expected to perform on new, unseen samples. This is the realistic and reliable performance measure.
+
+# Confusion matrix accuracy (97.5%) tells us how well the model predicts the same samples it was trained on. This is usually overly optimistic because the model has already seen those samples.
+
+# 68.8% = This is our model's performance. Using only 2 randomly selected ASVs at each tree split produced the best classifier. Increasing mtry to 7 or 12 reduced the model's ability to generalize to unseen samples.
+
+# 97.5% = This is the training performance only, This difference indicates that our Random Forest is overfitting.
+```
+
+
+```{r}
+# Variable importance
+importance <- varImp(rf_model)
+
+plot(importance, top = ncol(ml_data) - 1)
+```
+
+```{r}
+# Save
+ggsave(
+  "RandomForest_VariableImportance.tiff",
+  width = 7,
+  height = 6,
+  units = "in",
+  dpi = 300,
+  compression = "lzw"
+)
+```
+
